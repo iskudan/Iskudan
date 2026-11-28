@@ -1,0 +1,113 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function userProfile() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function hasRole(expected) {
+      let profile = userProfile();
+      let actual = profile.get('role', '');
+      let roles = profile.get('roles', []);
+      return (roles is list && roles.size() > 0 && roles.hasAny([expected]))
+        || ((!(roles is list) || roles.size() == 0) && (actual == expected || actual == expected + '\n' || actual == expected + '\r\n' || actual == expected + ' ' || actual == expected + '\t'));
+    }
+    function isAdmin()     { return signedIn() && hasRole('admin'); }
+    function isTreasurer() { return signedIn() && (hasRole('admin') || hasRole('treasurer')); }
+    function isSecretary() { return signedIn() && hasRole('secretary'); }
+    function isCollector() { return signedIn() && hasRole('collector'); }
+    function isAuditor()   { return signedIn() && hasRole('auditor'); }
+    function isMembershipCoordinator() { return signedIn() && hasRole('membership_coordinator'); }
+    function isExpenseRecorder() { return signedIn() && hasRole('expense_recorder'); }
+    function isCommunicationsOfficer() { return signedIn() && hasRole('communications_officer'); }
+    function isContactReader() { return isTreasurer() || isSecretary() || isCollector() || isMembershipCoordinator(); }
+    function isAdder() {
+      let profile = userProfile();
+      let perms = profile.get('perms', {});
+      return signedIn() && (hasRole('admin') || hasRole('treasurer') || hasRole('adder') || hasRole('collector')
+        || ((hasRole('viewer') || hasRole('adder')) && perms is map && perms.get('collect', false) == true));
+    }
+    function isMember()    { return signedIn() && (hasRole('admin') || hasRole('treasurer') || hasRole('secretary') || hasRole('membership_coordinator') || hasRole('collector') || hasRole('auditor') || hasRole('adder') || hasRole('expense_recorder') || hasRole('communications_officer') || hasRole('viewer')); }
+    function validPublicPayer() {
+      let d = request.resource.data;
+      return d.party != 'public' || (d.donor is string && d.donor.size() > 0)
+        || (d.by == 'public' && d.via == 'waafipay');
+    }
+    function validTx() {
+      let d = request.resource.data;
+      return d.type in ['in', 'out'] && d.amt is number && d.amt > 0 && d.amt < 1000000000
+        && d.date is string && d.party is string && d.party.size() > 0 && d.cat is string
+        && (!d.keys().hasAny(['donor']) || (d.donor is string && d.donor.size() <= 60))
+        && (!d.keys().hasAny(['location']) || (d.location is string && d.location.size() <= 120));
+    }
+
+    // Accounts: users create only their own 'pending' profile; only an admin can change roles.
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if signedIn() && request.auth.uid == uid && request.resource.data.role == 'pending'
+        && request.resource.data.keys().hasOnly(['name', 'email', 'phone', 'role', 'created']) && request.resource.data.name is string;
+      allow update, delete: if isAdmin();
+    }
+    match /settings/{id} { allow read: if isMember(); allow write: if isAdmin(); }
+    match /publicConfig/{id} { allow read: if true; allow write: if isAdmin(); }
+    match /members/{id} {
+      allow read: if isMember();
+      allow create: if (isTreasurer() || isSecretary() || isMembershipCoordinator()) && request.resource.data.name is string && request.resource.data.name.size() > 0
+        && !request.resource.data.keys().hasAny(['tel']);
+      allow update: if (isAdmin() || isSecretary() || isMembershipCoordinator()) && !request.resource.data.keys().hasAny(['tel']);
+      allow delete: if isAdmin();
+    }
+    // Phone numbers live apart from members so ordinary members and adders can never read them.
+    match /contacts/{id} {
+      allow read: if isContactReader();
+      allow create, update: if (isTreasurer() || isSecretary() || isMembershipCoordinator()) && request.resource.data.keys().hasOnly(['tel']) && request.resource.data.tel is string;
+      allow delete: if isAdmin();
+    }
+    // Entries: adders add income, treasurers add anything; only admin may correct or delete.
+    match /tx/{id} {
+      allow read: if isMember();
+      // Admin may also re-create entries (backup restore); everyone else only creates their own.
+      allow create: if validTx() && (isAdmin() || (validPublicPayer() && request.resource.data.by == request.auth.uid
+        && (request.resource.data.type == 'in' ? isAdder() : (isTreasurer() || isExpenseRecorder()))));
+      allow update: if isAdmin() && validTx();
+      allow delete: if isAdmin();
+    }
+    // Payment and SMS records are written only by Cloud Functions (Admin SDK bypasses rules); treasurer/admin may read them.
+    match /payments/{id} { allow read: if isTreasurer() || isAuditor(); allow write: if false; }
+    match /smslog/{id}   { allow read: if isTreasurer() || isAuditor(); allow write: if false; }
+    // Gateway/SMS credentials and rate-limit counters: no client access at all.
+    match /secrets/{id}    { allow read, write: if false; }
+    match /ratelimits/{id} { allow read, write: if false; }
+    // Anonymous visitors may read aggregate summaries; only an empty legacy feed is allowed until an admin republishes.
+    match /pub/{id} {
+      allow read: if isMember() || !exists(/databases/$(database)/documents/pub/$(id))
+        || !resource.data.keys().hasAny(['feed'])
+        || (resource.data.feed is list && resource.data.feed.size() == 0);
+      allow write: if isAdmin();
+    }
+    // Both notice channels are for approved cooperative members; anonymous public visitors never see them.
+    function validNotice() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['title', 'body', 'createdAt', 'createdBy', 'createdByUid'])
+        && d.title is string && d.title.size() > 0 && d.title.size() <= 100
+        && d.body is string && d.body.size() > 0 && d.body.size() <= 2000
+        && d.createdAt is timestamp && d.createdBy is string && d.createdBy.size() <= 100
+        && d.createdByUid == request.auth.uid;
+    }
+    match /memberNotices/{id} {
+      allow read: if isMember();
+      allow create: if (isAdmin() || isCommunicationsOfficer()) && validNotice();
+      allow update, delete: if isAdmin();
+    }
+    match /publicNotices/{id} {
+      allow read: if isMember();
+      allow create: if (isAdmin() || isCommunicationsOfficer()) && validNotice();
+      allow update, delete: if isAdmin();
+    }
+    // Audit log: append-only, readable by admin.
+    match /log/{id} {
+      allow read: if isAdmin() || isAuditor();
+      allow create: if (isAdder() || isSecretary() || isMembershipCoordinator() || isExpenseRecorder() || isCommunicationsOfficer())
+        && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}
