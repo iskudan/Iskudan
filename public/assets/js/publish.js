@@ -1,4 +1,4 @@
-import { sum, WALLETS, PUBLIC_PAYMENT_CATEGORIES, roleKeys, roleNames } from "./common.js?v=20";
+import { sum, WALLETS, MANUAL_WALLETS, PUBLIC_PAYMENT_CATEGORIES, roleKeys, roleNames } from "./common.js?v=20";
 
 // Builds the public aggregate plus the admin-approved identities and roles of people authorized to collect funds.
 export function buildSummary(D) {
@@ -19,6 +19,6 @@ export function buildSummary(D) {
     .sort((a, b) => a.name.localeCompare(b.name));
   const pc = D.cfg.pay || {}, configuredCategories = Array.isArray(pc.categories) ? pc.categories.filter((c) => PUBLIC_PAYMENT_CATEGORIES.includes(c)) : [];
   const categories = configuredCategories.length ? configuredCategories : PUBLIC_PAYMENT_CATEGORIES;
-  const pay = pc.on && pc.public ? { min: pc.min || 1, max: pc.maxPublic || 500, manual: pc.manual || "", wallets: pc.wallets || WALLETS, categories } : null;
+  const pay = pc.on && pc.public ? { min: pc.min || 1, max: pc.maxPublic || 500, manual: pc.manual || "", wallets: pc.wallets || WALLETS, categories, manualWallets: Object.fromEntries(MANUAL_WALLETS.filter((w) => pc.manualWallets?.[w]?.on && pc.manualWallets[w].account).map((w) => [w, { on: true, account: String(pc.manualWallets[w].account).slice(0, 80) }])), logos: Object.fromEntries(Object.entries(pc.logos || {}).filter(([k, v]) => [...WALLETS, ...MANUAL_WALLETS].includes(k) && typeof v === "string" && v.startsWith("data:image/"))) } : null;
   return { on: true, org: D.cfg.org, cur: D.cfg.cur, at: new Date().toISOString(), note: p.note || "", how: p.how || "", contact: p.contact || "", showBalance: !!p.showBalance, balance: p.showBalance ? inc - exp : null, income: p.showBalance ? inc : null, expense: p.showBalance ? exp : null, showMemberCount: !!p.showMemberCount, members: p.showMemberCount ? D.members.length : null, families: p.showMemberCount ? new Set(D.members.map((m) => m.family).filter(Boolean)).size : null, campaigns, verifiedCollectors, pay };
 }

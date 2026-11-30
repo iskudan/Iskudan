@@ -18,6 +18,8 @@ export const byDate = (a, b) => b.date.localeCompare(a.date);
 
 export const DUES = "Lacagta xubinnimada";
 export const WALLETS = ["EVC Plus", "eDahab", "ZAAD", "Sahal"];
+// Paid by the payer sending money to the admin's account, then the admin verifies the Transaction ID (no automatic gateway).
+export const MANUAL_WALLETS = ["Premier Wallet", "eBesa"];
 export const PUBLIC_PAYMENT_CATEGORIES = ["Qaaraan", "Lacag iskaashato", "Maalgelin", "Tabaruc", "Deeq", "Sadaqo", "Zakaat", "Lacag dhigasho", "Dakhli kale"];
 export const IG = {
   Xubinnimo: [DUES, "Gunno bille ah"],
@@ -49,7 +51,7 @@ export const roleKeys = (profile) => {
 };
 export const hasRole = (profile, ...expected) => roleKeys(profile).some((r) => expected.includes(r));
 export const roleNames = (profile) => roleKeys(profile).map((r) => ROLES[r] || r);
-export const defaultCfg = { org: "ISKAASHATADA BIN NAAKHUDI", cur: "$", dueAmt: 0, dueDate: "", pStart: "", authMode: "phone" };
+export const defaultCfg = { org: "Iskudan", cur: "$", dueAmt: 0, dueDate: "", pStart: "", authMode: "phone" };
 
 const P = {
   home: "M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10", plus: "M12 5v14M5 12h14",

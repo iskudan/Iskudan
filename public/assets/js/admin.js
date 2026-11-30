@@ -1,5 +1,6 @@
 import { auth, A, db, F, call } from "./firebase.js";
-import { $, esc, money, sum, bal, memIn, DUES, WALLETS, PUBLIC_PAYMENT_CATEGORIES, today, byDate, txForm, readTx, txRow, ic, ROLES, roleKeys, roleNames, hasRole, late, unpaid, initials, uid, normPhone, phoneEmail } from "./common.js?v=20";
+import { payBadge, safeLogo, fileToLogo } from "./pay-ui.js";
+import { $, esc, money, sum, bal, memIn, DUES, WALLETS, MANUAL_WALLETS, PUBLIC_PAYMENT_CATEGORIES, today, byDate, txForm, readTx, txRow, ic, ROLES, roleKeys, roleNames, hasRole, late, unpaid, initials, uid, normPhone, phoneEmail } from "./common.js?v=20";
 import { D, watch, stop } from "./data.js";
 import { buildSummary } from "./publish.js";
 
@@ -37,7 +38,7 @@ function gate() {
 function render(force) {
   if (!P || !isAdmin()) return;
   if (!force && document.activeElement?.closest("form,select,input[type=search]")) return;
-  const tabs = [["act", "Dhaqdhaqaaq", "act"], ["mem", "Xubnaha", "users"], ["usr", "Akkoonno", "users"], ["cfg", "Dejin", "cfg"], ["pub", "Dadweyne", "heart"], ["pay", "Lacag", "wallet"], ["bk", "Kaydin", "safe"]];
+  const tabs = [["act", "Dhaqaaq", "act"], ["mem", "Xubnaha", "users"], ["usr", "Akkoonno", "users"], ["cfg", "Dejin", "cfg"], ["pub", "Dadweyne", "heart"], ["pay", "Lacag", "wallet"], ["bk", "Kaydin", "safe"]];
   const pending = D.users.filter((u) => hasRole(u, "pending")).length;
   const view = { act, mem: memv, usr, cfg, pub: pubv, pay: payv, bk }[tab]();
   root.innerHTML = `<header class="top"><div class="in"><div><small>Maamul · ${esc(D.cfg.org)}</small><b>${money(D, bal(D))}</b></div><button class="ico" data-act="out" aria-label="Ka bax">${ic("out")}</button></div></header><main>${flash ? `<div class="note" role="status">${esc(flash)}</div>` : ""}${view}</main><nav class="bar" style="--n:7">${tabs.map(([k, l, i]) => `<button data-tab="${k}" aria-current="${tab === k}">${ic(i)}<span>${l}</span>${k === "usr" && pending ? '<i class="dot"></i>' : ""}</button>`).join("")}</nav>`;
@@ -244,22 +245,24 @@ async function remind() {
   render(true);
 }
 
-const PST = { paid: "la bixiyay ✓", failed: "fashilmay", pending: "sugaya", unknown: "lama hubo ⚠", paid_unrecorded: "la helay, lama diiwaangelin ⚠" };
+const PST = { awaiting_verification: "sugaya xaqiijin ⚠", paid: "la bixiyay ✓", failed: "fashilmay", pending: "sugaya", unknown: "lama hubo ⚠", paid_unrecorded: "la helay, lama diiwaangelin ⚠" };
 function payv() {
   const c = D.cfg, pay = c.pay || {}, sm = c.sms || {}, st = secState || {};
   const ck = (n, l, v) => `<label class="ck"><input type="checkbox" name="${n}"${v ? " checked" : ""}> ${l}</label>`;
   const wallets = Array.isArray(pay.wallets) ? pay.wallets : WALLETS;
   const categories = Array.isArray(pay.categories) ? pay.categories.filter((c) => PUBLIC_PAYMENT_CATEGORIES.includes(c)) : PUBLIC_PAYMENT_CATEGORIES;
+  const mw = pay.manualWallets || {};
   const badge = (ok, l) => `<span class="chip ${ok ? "ok" : "bad"}">${ok ? "✓" : "✗"} ${l}</span>`;
   const ms = (x) => x.at?.toMillis?.() || 0;
   const pays = [...D.payments].sort((x, y) => ms(y) - ms(x)).slice(0, 15), sms = [...D.smslog].sort((x, y) => ms(y) - ms(x)).slice(0, 15);
   return `<h2>Lacag-bixinta</h2><div class="acts">${badge(st.waafi?.set, "WaafiPay")}${badge(st.sms?.set, "SMS")}${badge(pay.on, "La shiday")}</div>${secError ? '<p class="note" role="alert">Xaaladda furayaasha lama xaqiijin karo. Hubi internetka iyo Cloud Functions ka hor intaadan adeeg lacag leh shidin.</p>' : ""}
-<p class="hint">Furayaasha waa la kaydiyaa server-ka oo keliya; marnaba lama soo celiyo browser-ka. Fur WaafiPay (EVC Plus, eDahab, ZAAD, Sahal, Salaam Bank). Premier Wallet iyo akoonno kale: ku qor “Akoonno gacanta”.</p>
+<p class="hint">Furayaasha waa la kaydiyaa server-ka oo keliya; marnaba lama soo celiyo browser-ka. Fur WaafiPay (EVC Plus, eDahab, ZAAD, Sahal, Salaam Bank). Premier Wallet iyo eBesa: ka shid qaybta 2 (“Wallet-yada gacanta”); akoonno kale ku qor “Akoonno gacanta”.</p>
 <h3>1. Xiriirka WaafiPay</h3><form id="wfm" class="card form"><label>Merchant UID<input name="merchantUid" autocomplete="off"></label><label>API User ID<input name="apiUserId" autocomplete="off"></label><label>API Key<input name="apiKey" type="password" autocomplete="off" placeholder="${st.waafi?.set ? "•••• la kaydiyay (ka tag haddii aadan beddelayn)" : ""}"></label><label>Deegaan<select name="env"><option value="sandbox">Tijaabo (sandbox)</option><option value="production"${st.waafi?.env === "production" ? " selected" : ""}>Dhabta (production)</option></select></label><label>Endpoint (ikhtiyaari, https)<input name="endpoint" placeholder="https://…/asm"></label><button class="btn">Kaydi xiriirka</button></form>
-<h3>2. Dejinta lacag-bixinta</h3><form id="pset" class="card form">${ck("on", "Shid lacag-bixinta (xubnaha)", pay.on)}${ck("public", "Ogolow dadweynaha inay bixiyaan lacag", pay.public)}${ck("bank", "Ogolow Salaam Bank (bank account)", pay.bank)}<h4>Wallet-yada WaafiPay</h4>${WALLETS.map((w) => `<label class="ck"><input type="checkbox" name="wallets" value="${esc(w)}"${wallets.includes(w) ? " checked" : ""}> ${esc(w)}</label>`).join("")}<p class="hint">Dooro kuwa ku jira heshiiska merchant-ka WaafiPay. Habab kale sida Premier Wallet ku qor tilmaamaha hoose; laguma xaqiijinayo si toos ah.</p><h4>Noocyada lacag-bixinta</h4>${PUBLIC_PAYMENT_CATEGORIES.map((c) => `<label class="ck"><input type="checkbox" name="categories" value="${esc(c)}"${categories.includes(c) ? " checked" : ""}> ${esc(c)}</label>`).join("")}<p class="hint">Qaybahani waxay ka muuqdaan foomamka wallet-ka iyo bogga dadweynaha. “Lacag iskaashato” waa sanduuqa wadajirka ah; “Maalgelin” waa mashruuc la isla oggolaaday; “Qaaraan” waa tabaruc loo qoondeeyey.</p><div class="two"><label>Ugu yaraan<input name="min" type="number" step="0.01" min="0.5" value="${pay.min || 1}" required></label><label>Ugu badnaan (dadweyne)<input name="maxPublic" type="number" step="0.01" min="0.5" value="${pay.maxPublic || 500}" required></label></div><label>Ugu badnaan (xubnaha)<input name="maxMember" type="number" step="0.01" min="0.5" value="${pay.maxMember || 5000}" required></label><label>Lacagta (3 xaraf, tusaale USD)<input name="currency" value="${esc(pay.currency || "USD")}" maxlength="3" pattern="[A-Za-z]{3}" required></label><label>Habab gacanta lagu bixiyo (Premier Wallet, D-Money, bank… iyo lambarka/tilmaamaha)<textarea name="manual" rows="4" placeholder="Premier Wallet — 061xxxxxxx — magaca qaataha">${esc(pay.manual || "")}</textarea></label><button class="btn">Kaydi dejinta</button></form>
+<h3>2. Dejinta lacag-bixinta</h3><form id="pset" class="card form">${ck("on", "Shid lacag-bixinta (xubnaha)", pay.on)}${ck("public", "Ogolow dadweynaha inay bixiyaan lacag", pay.public)}${ck("bank", "Ogolow Salaam Bank (bank account)", pay.bank)}<h4>Wallet-yada WaafiPay</h4>${WALLETS.map((w) => `<label class="ck"><input type="checkbox" name="wallets" value="${esc(w)}"${wallets.includes(w) ? " checked" : ""}> ${esc(w)}</label>`).join("")}<h4>Wallet-yada gacanta (Premier Wallet, eBesa)</h4>${MANUAL_WALLETS.map((w, i) => `<label class="ck"><input type="checkbox" name="mw_on_${i}"${mw[w]?.on ? " checked" : ""}> ${esc(w)}</label><label>Lambarka/akoonka lagu diro lacagta (${esc(w)})<input name="mw_acc_${i}" value="${esc(mw[w]?.account || "")}" maxlength="80" placeholder="tus. 61xxxxxxx — Magaca"></label>`).join("")}<p class="hint">Kuwani lama qaado si toos ah: bixiyuhu wuu diraa lacagta lambarkaaga, wuxuuna geliyaa Transaction ID. Adiga ayaa xaqiijiya hoos (Lacag-bixinnadii u dambeeyay) ka dib marka aad ka hubiso wallet-kaaga.</p><p class="hint">Dooro kuwa ku jira heshiiska merchant-ka WaafiPay. Habab kale oo aan kor ku jirin (tusaale bank) ku qor tilmaamaha hoose; laguma xaqiijinayo si toos ah.</p><h4>Noocyada lacag-bixinta</h4>${PUBLIC_PAYMENT_CATEGORIES.map((c) => `<label class="ck"><input type="checkbox" name="categories" value="${esc(c)}"${categories.includes(c) ? " checked" : ""}> ${esc(c)}</label>`).join("")}<p class="hint">Qaybahani waxay ka muuqdaan foomamka wallet-ka iyo bogga dadweynaha. “Lacag iskaashato” waa sanduuqa wadajirka ah; “Maalgelin” waa mashruuc la isla oggolaaday; “Qaaraan” waa tabaruc loo qoondeeyey.</p><div class="two"><label>Ugu yaraan<input name="min" type="number" step="0.01" min="0.5" value="${pay.min || 1}" required></label><label>Ugu badnaan (dadweyne)<input name="maxPublic" type="number" step="0.01" min="0.5" value="${pay.maxPublic || 500}" required></label></div><label>Ugu badnaan (xubnaha)<input name="maxMember" type="number" step="0.01" min="0.5" value="${pay.maxMember || 5000}" required></label><label>Lacagta (3 xaraf, tusaale USD)<input name="currency" value="${esc(pay.currency || "USD")}" maxlength="3" pattern="[A-Za-z]{3}" required></label><label>Habab gacanta lagu bixiyo (Premier Wallet, D-Money, bank… iyo lambarka/tilmaamaha)<textarea name="manual" rows="4" placeholder="Premier Wallet — 061xxxxxxx — magaca qaataha">${esc(pay.manual || "")}</textarea></label><button class="btn">Kaydi dejinta</button></form>
+<h3>2b. Astaamaha wallet-yada</h3><p class="hint">Soo geli astaanta shirkad kasta (PNG, JPG ama WebP; waxaa loo yareeyaa si toos ah). Waxay ka muuqataa foomamka lacag-bixinta ee xubnaha iyo dadweynaha. Isticmaal astaamo aad ogolaansho u haysato oo keliya.</p><div class="card list">${[...WALLETS, ...MANUAL_WALLETS].map((w) => { const lg = safeLogo((pay.logos || {})[w]); return `<div class="it"><div class="lp">${payBadge(w, pay.logos)}</div><div class="tx"><b>${esc(w)}</b><small>${lg ? "La geliyay ✓" : "Ma jirto (astaan ku-meel-gaar)"}</small></div><label class="chip" style="cursor:pointer">Dooro<input type="file" accept="image/png,image/jpeg,image/webp" data-logo="${esc(w)}" hidden></label>${lg ? `<button type="button" class="chip danger" data-act="logoDel" data-lname="${esc(w)}">Ka saar</button>` : ""}</div>`; }).join("")}</div>
 <h3>3. SMS xusuusin (dirid gacanta)</h3><p class="hint">Jadwal otomaatig ah lama hawlgelin. SMS wuxuu bixi karaa oo keliya marka maamuluhu taabto “Dir xusuusin hadda”; adeeg-bixiyaha ayaa lacag ka qaadi kara fariin kasta.</p><form id="smsf" class="card form">${ck("on", "Oggolow dirista SMS-ka gacanta", sm.on)}<label>Adeeg bixiye<select name="provider"><option value="twilio">Twilio</option><option value="http"${st.sms?.provider === "http" ? " selected" : ""}>HTTP gateway (Hormuud, SMS.to…)</option></select></label><label>Twilio SID<input name="sid" autocomplete="off"></label><label>Twilio Token<input name="token" type="password" autocomplete="off"></label><label>Sender (magac ≤11 xaraf ama lambar)<input name="from" value="${esc(sm.sender || "")}" maxlength="15"></label><label>HTTP URL (https)<input name="url" placeholder="https://api.sms.to/sms/send"></label><label>HTTP headers (JSON)<input name="headers" placeholder='{"Authorization":"Bearer KEY","Content-Type":"application/json"}'></label><label>HTTP body (JSON, {{to}} {{message}} {{sender}})<input name="body" placeholder='{"to":"{{to}}","message":"{{message}}","sender_id":"{{sender}}"}'></label><label>Maalmaha xusuusinta (tus. 3,0,-3,-7)<input name="days" value="${esc((sm.remindDays || [3, 0, -3, -7]).join(","))}"></label><label>Qoraalka ({name} {amount} {due} {org})<textarea name="template" rows="3">${esc(sm.template || "")}</textarea></label><button class="btn">Kaydi SMS</button></form>
 <button class="btn ghost" data-act="remind" ${reminding || !sm.on || !st.sms?.set ? "disabled" : ""} style="margin-top:12px">✉ Dir xusuusin hadda</button>
-<h3>Lacag-bixinnadii u dambeeyay</h3><div class="card list">${pays.map((p) => `<div class="it"><div class="tx"><b>${money(D, p.amount)} · ${esc(PST[p.status] || p.status)}</b><small>${esc(p.cat || "")} · ${esc(p.walletProvider || p.method || "")} · ${esc(p.phone || "")} ${esc(p.ev || "")} ${esc(p.msg || "")}</small>${p.status === "unknown" || p.status === "paid_unrecorded" ? `<small class="exp">Hubi WaafiPay: haddii lacagta la helay, diiwaangeli.</small><div class="acts"><button class="chip ok" data-pact="record" data-pref="${esc(p.id)}">Diiwaangeli (la helay)</button><button class="chip danger" data-pact="dismiss" data-pref="${esc(p.id)}">Ma helin</button></div>` : ""}</div></div>`).join("") || '<p class="empty">Madhan.</p>'}</div>
+<h3>Lacag-bixinnadii u dambeeyay</h3><div class="card list">${pays.map((p) => `<div class="it"><div class="tx"><b>${money(D, p.amount)} · ${esc(PST[p.status] || p.status)}</b><small>${esc(p.cat || "")} · ${esc(p.walletProvider || p.method || "")} · ${esc(p.phone || "")} ${esc(p.ev || "")} ${esc(p.msg || "")}</small>${["unknown", "paid_unrecorded", "awaiting_verification"].includes(p.status) ? `<small class="exp">${p.status === "awaiting_verification" ? `Transaction ID: ${esc(p.txnId || "")} (${esc(p.byName || "")}). Hubi wallet-kaaga; haddii lacagta la helay, diiwaangeli.` : "Hubi WaafiPay: haddii lacagta la helay, diiwaangeli."}</small><div class="acts"><button class="chip ok" data-pact="record" data-pref="${esc(p.id)}">Diiwaangeli (la helay)</button><button class="chip danger" data-pact="dismiss" data-pref="${esc(p.id)}">Ma helin</button></div>` : ""}</div></div>`).join("") || '<p class="empty">Madhan.</p>'}</div>
 <h3>SMS-kii u dambeeyay</h3><div class="card list">${sms.map((s) => `<div class="it"><div class="tx"><b>${esc(s.name)} · ${esc(s.status)}</b><small>${esc(s.phone || "")} · ${esc(s.day || "")} · ${esc(s.kind || "")}</small></div></div>`).join("") || '<p class="empty">Madhan.</p>'}</div>`;
 }
 
@@ -331,6 +334,16 @@ function stageAudit(batch, action, detail) {
   batch.set(ref, { a: action, d: detail, u: P?.name || "", uid: U.uid, t: F.serverTimestamp() });
 }
 
+async function saveLogo(name, file) {
+  if (![...WALLETS, ...MANUAL_WALLETS].includes(name)) return;
+  let url = "";
+  try { if (file) url = await fileToLogo(file); } catch (x) { flash = x.message || "Astaanta lama akhriyi karo."; render(true); return; }
+  const pay = { ...(D.cfg.pay || {}), logos: { ...(D.cfg.pay?.logos || {}), [name]: url } }, nextCfg = { ...D.cfg, pay }, nextData = { ...D, cfg: nextCfg }, batch = F.writeBatch(db);
+  batch.set(F.doc(db, "settings", "main"), { pay: { logos: { [name]: url } } }, { merge: true });
+  try { await commitAdminBatch(batch, "Astaan wallet", `${name}: ${url ? "la geliyay" : "la saaray"}`, nextData); D.cfg = nextCfg; flash = url ? `Astaanta ${name} waa la kaydiyay ✓` : `Astaanta ${name} waa la saaray.`; }
+  catch { flash = "Astaanta lama kaydin. Hubi internetka iyo ogolaanshahaaga."; }
+  render(true);
+}
 async function commitAdminBatch(batch, action, detail, nextData = null, forceSummary = false) {
   if (nextData && (forceSummary || D.cfg.pub?.on || nextData.cfg?.pub?.on)) {
     batch.set(F.doc(db, "pub", "summary"), buildSummary(nextData));
@@ -493,6 +506,7 @@ root.addEventListener("click", (e) => {
   else if (s.act === "csv") csv();
   else if (s.act === "csv-filtered") csv(filteredTx());
   else if (s.act === "remind") remind();
+  else if (s.act === "logoDel") saveLogo(s.lname, null);
 });
 
 root.addEventListener("input", (e) => {
@@ -504,6 +518,7 @@ root.addEventListener("input", (e) => {
 
 root.addEventListener("change", async (e) => {
   const t = e.target;
+  if (t.dataset?.logo) { const f = t.files?.[0]; t.value = ""; if (f) await saveLogo(t.dataset.logo, f); return; }
   if (t.name === "party" && t.form?.id === "tf") {
     const field = t.form.querySelector("[data-donor-field]"), input = field?.querySelector("[name=donor]");
     if (field && input) { const isPublic = t.value === "public"; field.style.display = isPublic ? "grid" : "none"; input.required = isPublic; }
@@ -592,7 +607,10 @@ root.addEventListener("submit", async (e) => {
     const wallets = Array.from(new FormData(f).getAll("wallets")).filter((w) => WALLETS.includes(w));
     const categories = Array.from(new FormData(f).getAll("categories")).filter((c) => PUBLIC_PAYMENT_CATEGORIES.includes(c));
     if (d.public === "on" && !categories.length) { flash = "Dooro ugu yaraan hal qayb oo dadweynuhu lacag ku bixin karaan."; render(true); return; }
-    const pay = { on: d.on === "on", public: d.public === "on", bank: d.bank === "on", wallets, categories, min, maxPublic, maxMember, currency, manual: d.manual.trim() };
+    const fd = new FormData(f), manualWallets = {};
+    MANUAL_WALLETS.forEach((w, i) => { manualWallets[w] = { on: fd.get("mw_on_" + i) === "on", account: String(fd.get("mw_acc_" + i) || "").trim().slice(0, 80) }; });
+    if (MANUAL_WALLETS.some((w) => manualWallets[w].on && !manualWallets[w].account)) { flash = "Geli lambarka/akoonka lagu diro lacagta wallet-ka gacanta ee aad shidday."; render(true); return; }
+    const pay = { on: d.on === "on", public: d.public === "on", bank: d.bank === "on", wallets, manualWallets, categories, min, maxPublic, maxMember, currency, manual: d.manual.trim(), logos: D.cfg.pay?.logos || {} };
     if (pay.on && (wallets.length || pay.bank) && !secState?.waafi?.set) {
       flash = "Marka hore kaydi oo xaqiiji furayaasha WaafiPay ka hor intaadan shidin lacag-bixinta wallet-ka.";
       render(true);
@@ -663,7 +681,7 @@ root.addEventListener("submit", async (e) => {
     render(true);
   } else if (f.id === "sf") {
     const authMode = ["phone", "email", "either"].includes(d.authMode) ? d.authMode : "phone";
-    const settings = { org: d.org.trim() || "ISKAASHATADA BIN NAAKHUDI", cur: d.cur.trim() || "$", dueAmt: parseFloat(d.dueAmt) || 0, pStart: d.pStart, dueDate: d.dueDate, authMode };
+    const settings = { org: d.org.trim() || "Iskudan", cur: d.cur.trim() || "$", dueAmt: parseFloat(d.dueAmt) || 0, pStart: d.pStart, dueDate: d.dueDate, authMode };
     const nextCfg = { ...D.cfg, ...settings }, nextData = { ...D, cfg: nextCfg }, batch = F.writeBatch(db);
     batch.set(F.doc(db, "settings", "main"), settings, { merge: true });
     batch.set(F.doc(db, "publicConfig", "membership"), { authMode });

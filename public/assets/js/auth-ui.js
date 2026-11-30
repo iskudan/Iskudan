@@ -4,7 +4,7 @@ import { $, ic, normPhone, phoneEmail } from "./common.js";
 export const screen = (root, html, icon = "book") => { root.innerHTML = `<div class="center"><div class="card auth"><div class="logo">${ic(icon)}</div>${html}</div></div>`; };
 
 // The admin publishes only the allowed sign-in method; this minimal setting is safe for signed-out users.
-export async function authForm(root, up, title = "ISKAASHATADA BIN NAAKHUDI") {
+export async function authForm(root, up, title = "Iskudan") {
   let method = "phone";
   try {
     const s = await F.getDoc(F.doc(db, "publicConfig", "membership"));
