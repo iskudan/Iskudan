@@ -5,7 +5,7 @@ const { setGlobalOptions } = require("firebase-functions/v2");
 const admin = require("firebase-admin");
 const { purchase } = require("./waafi");
 const { sendSms, validateSms } = require("./sms");
-const { normPhone, normRole, userRoles, userHasRole, hasPerm, mask, amount, planReminders, DUES, WALLETS, PUBLIC_PAYMENT_CATEGORIES } = require("./lib");
+const { normPhone, normRole, userRoles, userHasRole, hasPerm, mask, amount, planReminders, DUES, WALLETS, MANUAL_WALLETS, PUBLIC_PAYMENT_CATEGORIES } = require("./lib");
 
 admin.initializeApp();
 const db = admin.firestore(), FV = admin.firestore.FieldValue;
@@ -93,7 +93,7 @@ exports.resolvePayment = onCall(async (req) => {
   const pr = db.doc(`payments/${ref}`), s = await pr.get();
   if (!s.exists) throw new HttpsError("not-found", "Lacag-bixinta lama helin.");
   const p = s.data();
-  if (!["unknown", "paid_unrecorded"].includes(p.status)) throw new HttpsError("failed-precondition", "Lacag-bixintan horay ayaa loo xalliyay.");
+  if (!["unknown", "paid_unrecorded", "awaiting_verification"].includes(p.status)) throw new HttpsError("failed-precondition", "Lacag-bixintan horay ayaa loo xalliyay.");
   if (action === "record") {
     await createIncome(ref, p, p.txnId);
     await pr.update({ status: "paid", resolvedBy: u.name, done: FV.serverTimestamp() });
@@ -125,7 +125,7 @@ exports.payRequest = onCall({ timeoutSeconds: 90, ...OPTS }, async (req) => {
   if (cat !== DUES && !categories.includes(cat)) throw new HttpsError("invalid-argument", "Dooro nooc lacag-bixin oo la oggolaaday.");
   if (legacyEvent && !ev) throw new HttpsError("invalid-argument", "Dooro Qaaraanka.");
   if (!(await limit("m_" + phone, 10))) throw new HttpsError("resource-exhausted", "Isku day mar dambe.");
-  return charge({ amount: amt, phone, method, walletProvider, memberId, ev, cat, by: u.uid, byName: u.name, desc: `${cat} · ${cfg.org || "Iskaashato"} - ${m.data().name}`, location: String(d.location || "").trim().slice(0, 120), cfg });
+  return charge({ amount: amt, phone, method, walletProvider, memberId, ev, cat, by: u.uid, byName: u.name, desc: `${cat} · ${cfg.org || "Iskudan"} - ${m.data().name}`, location: String(d.location || "").trim().slice(0, 120), cfg });
 });
 
 // Public donation: no login. Income only, to the treasury, optionally to a published Qaaraan. There is no payout function anywhere.
@@ -146,6 +146,34 @@ exports.donate = onCall({ timeoutSeconds: 90, ...OPTS }, async (req) => {
   if (!(await limit("dg", 60)) || !(await limit("dp_" + phone, 3)) || !(await limit("di_" + ip, 12))) throw new HttpsError("resource-exhausted", "Isku day mar dambe.");
   const donor = String(d.name || "").trim().slice(0, 60);
   return charge({ amount: amt, phone, method: "wallet", walletProvider, memberId: null, ev, cat, donor, desc: `${cat} · ${cfg.org || ""}`, cfg });
+});
+
+// Manual wallets (Premier Wallet, eBesa): the payer sends money to the admin's account and submits the Transaction ID.
+// Nothing is recorded as income until an admin verifies it with the wallet statement and resolves it (resolvePayment > record).
+exports.manualClaim = onCall({ timeoutSeconds: 30, ...OPTS }, async (req) => {
+  const d = req.data || {}, cfg = await settings(), pay = cfg.pay || {};
+  const w = String(d.walletProvider || ""), mw = pay.manualWallets?.[w];
+  if (!pay.on || !MANUAL_WALLETS.includes(w) || !mw?.on || !mw.account) throw new HttpsError("failed-precondition", "Wallet-kan lama furin.");
+  const u = req.auth ? await who(req) : null, member = u && hasPerm(u, "pay") && u.memberId ? u : null;
+  if (!u && !pay.public) throw new HttpsError("failed-precondition", "Gacan-geysiga dadweynaha lama furin.");
+  const amt = amount(d.amount, pay.min || 1, member ? pay.maxMember || 5000 : pay.maxPublic || 500), phone = normPhone(d.phone);
+  const txn = String(d.txnId || "").trim().replace(/\s+/g, " ").slice(0, 40);
+  if (!amt) throw new HttpsError("invalid-argument", "Lacagta waa khalad.");
+  if (!phone) throw new HttpsError("invalid-argument", "Lambarka taleefanka waa khalad.");
+  if (txn.length < 4) throw new HttpsError("invalid-argument", "Geli Transaction ID sax ah.");
+  const categories = Array.isArray(pay.categories) ? pay.categories.filter((c) => PUBLIC_PAYMENT_CATEGORIES.includes(c)) : PUBLIC_PAYMENT_CATEGORIES;
+  const ev = String(d.ev || "").trim().slice(0, 80), cat = String(d.category || "").trim() || (ev ? "Qaaraan" : "Deeq");
+  if (cat !== DUES && !categories.includes(cat)) throw new HttpsError("invalid-argument", "Dooro nooc lacag-bixin oo la oggolaaday.");
+  if (cat === DUES && !member) throw new HttpsError("invalid-argument", "Lacagta xubinnimada waxaa bixin kara xubin gal ah.");
+  if (!member && ev && !cfg.pub?.campaigns?.[ev]?.on) throw new HttpsError("invalid-argument", "Mashruuca/ujeeddadaas lama heli karo.");
+  const ip = String(req.rawRequest?.ip || "x").replace(/[^\w]/g, "_");
+  if (!(await limit("mg", 60)) || !(await limit("mp_" + phone, 5)) || !(await limit("mi_" + ip, 12))) throw new HttpsError("resource-exhausted", "Isku day mar dambe.");
+  const dup = await db.collection("payments").where("txnId", "==", txn).limit(5).get();
+  if (dup.docs.some((x) => x.data().walletProvider === w)) throw new HttpsError("already-exists", "Transaction ID-gan horey ayaa loo diray.");
+  const ref = ("M" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)).toUpperCase(), donor = String(d.name || "").trim().slice(0, 60);
+  await db.doc(`payments/${ref}`).set({ amount: amt, phone: mask(phone), method: "manual", walletProvider: w, memberId: member?.memberId || null, ev, donor, by: u?.uid || "public", byName: u?.name || donor || "Dadweyne", cat, desc: `${cat} · ${cfg.org || "Iskudan"}`.slice(0, 80), location: "", date: today(), status: "awaiting_verification", txnId: txn, msg: "Sugaya xaqiijin maamule", at: FV.serverTimestamp() });
+  await db.collection("log").add({ a: "Lacag gacan (sugaya)", d: `${amt} · ${w} · ${ref}`, u: u?.name || donor || "Dadweyne", uid: u?.uid || "public", t: FV.serverTimestamp() });
+  return { ok: true, ref, pending: true };
 });
 
 // Admin stores gateway/SMS credentials. Secrets are write-only: they are never sent back to any client.

@@ -31,6 +31,7 @@ const daysBetween = (from, to) => Math.round((Date.parse(to) - Date.parse(from))
 const DEFAULT_TEMPLATE = "Salaan {name}, xusuusin: lacagta {org} ({amount}) waxaa kugu waajib ah ilaa {due}. Mahadsanid.";
 const DUES = "Lacagta xubinnimada";
 const WALLETS = ["EVC Plus", "eDahab", "ZAAD", "Sahal"];
+const MANUAL_WALLETS = ["Premier Wallet", "eBesa"];
 const PUBLIC_PAYMENT_CATEGORIES = ["Qaaraan", "Lacag iskaashato", "Maalgelin", "Tabaruc", "Deeq", "Sadaqo", "Zakaat", "Lacag dhigasho", "Dakhli kale"];
 
 // Decides who gets a reminder today. `paid` maps memberId -> amount paid this period.
@@ -52,4 +53,4 @@ function planReminders({ cfg, sms, members, tel, paid, sentToday, today, manual 
   return { list, skipped, days };
 }
 
-module.exports = { normPhone, normRole, userRoles, userHasRole, hasPerm, mask, amount, fill, daysBetween, planReminders, DEFAULT_TEMPLATE, DUES, WALLETS, PUBLIC_PAYMENT_CATEGORIES };
+module.exports = { normPhone, normRole, userRoles, userHasRole, hasPerm, mask, amount, fill, daysBetween, planReminders, DEFAULT_TEMPLATE, DUES, WALLETS, MANUAL_WALLETS, PUBLIC_PAYMENT_CATEGORIES };

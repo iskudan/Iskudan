@@ -24,8 +24,8 @@ const { sendSms, validateSms } = require("./sms");
   assert.equal(hasPerm({ roles: ["collector"] }, "collect"), true);
   assert.equal(hasPerm({ roles: ["collector"] }, "pay"), false);
   assert.equal(hasPerm({ role: "adder", perms: { collect: true } }, "collect"), true);
-  assert.throws(() => validateSms({ provider: "twilio", sid: "AC1", token: "" }, "BinNaakhudi"), /Token/);
-  assert.doesNotThrow(() => validateSms({ provider: "twilio", sid: "AC1", token: "secret" }, "BinNaakhudi"));
+  assert.throws(() => validateSms({ provider: "twilio", sid: "AC1", token: "" }, "Iskudan"), /Token/);
+  assert.doesNotThrow(() => validateSms({ provider: "twilio", sid: "AC1", token: "secret" }, "Iskudan"));
   assert.throws(() => validateSms({ provider: "http", url: "http://sms.example/send", body: '{"to":"{{to}}"}' }), /HTTPS/);
   assert.throws(() => validateSms({ provider: "http", url: "https://sms.example/send", body: "not-json" }), /JSON/);
   assert.doesNotThrow(() => validateSms({ provider: "http", url: "https://sms.example/send", body: '{"to":"{{to}}","message":"{{message}}"}' }));
@@ -43,7 +43,7 @@ const { sendSms, validateSms } = require("./sms");
   assert.equal(daysBetween("2026-11-26", "2026-11-20"), -6);
 
   // reminder planning
-  const base = { cfg: { dueAmt: 20, dueDate: "2026-11-29", cur: "$", org: "Bin Naakhudi" }, sms: {}, members: [{ id: "a", name: "Cabdi" }, { id: "b", name: "Hodan" }, { id: "c", name: "Sacdiya" }, { id: "d", name: "NoPhone" }],
+  const base = { cfg: { dueAmt: 20, dueDate: "2026-11-29", cur: "$", org: "Iskudan" }, sms: {}, members: [{ id: "a", name: "Cabdi" }, { id: "b", name: "Hodan" }, { id: "c", name: "Sacdiya" }, { id: "d", name: "NoPhone" }],
     tel: { a: "0615123456", b: "0771234567", c: "0901234567" }, paid: { b: 20, c: 5 }, sentToday: new Set(), today: "2026-11-26", manual: false };
   let p = planReminders(base);
   assert.deepEqual(p.list.map((x) => x.id), ["a", "c"]);           // b paid, d has no phone
