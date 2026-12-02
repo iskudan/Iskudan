@@ -2,8 +2,10 @@
 // Run with: npm test  (no Firebase needed; uses local mock servers for WaafiPay and the SMS gateway)
 const assert = require("node:assert/strict");
 const http = require("node:http");
-const { normPhone, normRole, userRoles, userHasRole, hasPerm, mask, amount, fill, daysBetween, planReminders, WALLETS, PUBLIC_PAYMENT_CATEGORIES } = require("./lib");
+const { canPrintOthers, normPhone, normRole, userRoles, userHasRole, hasPerm, mask, amount, fill, daysBetween, planReminders, WALLETS, PROVIDERS, providerOf, PUBLIC_PAYMENT_CATEGORIES } = require("./lib");
 const { purchase } = require("./waafi");
+const gateway = require("./gateway");
+const { planUserFix, planTxFix } = require("./scripts/migrate-phase1");
 const { sendSms, validateSms } = require("./sms");
 
 (async () => {
@@ -29,7 +31,6 @@ const { sendSms, validateSms } = require("./sms");
   assert.throws(() => validateSms({ provider: "http", url: "http://sms.example/send", body: '{"to":"{{to}}"}' }), /HTTPS/);
   assert.throws(() => validateSms({ provider: "http", url: "https://sms.example/send", body: "not-json" }), /JSON/);
   assert.doesNotThrow(() => validateSms({ provider: "http", url: "https://sms.example/send", body: '{"to":"{{to}}","message":"{{message}}"}' }));
-  assert.deepEqual(WALLETS, ["EVC Plus", "eDahab", "ZAAD", "Sahal"]);
   assert.ok(PUBLIC_PAYMENT_CATEGORIES.includes("Lacag iskaashato"));
   assert.equal(mask("252615123456"), "•••3456");
   // amounts
@@ -87,5 +88,42 @@ const { sendSms, validateSms } = require("./sms");
   assert.equal(planReminders({ ...base, sms: { remindDays: [] }, today: "2026-11-26" }).list.length, 2);
   assert.equal(planReminders({ ...base, cfg: { ...base.cfg, dueDate: "" }, manual: false }).skipped, "no-due-date");
   assert.match(planReminders({ ...base, paid: { a: 9.9 }, today: "2026-11-26" }).list.find((p) => p.id === "a").text, /\$10\.1\b/);
+  // providers: EVC Plus, ZAAD and Sahal share one config (WaafiPay); every other company has its own
+  assert.deepEqual(WALLETS, ["EVC Plus", "ZAAD", "Sahal"]);
+  assert.equal(providerOf("EVC Plus").id, "waafi"); assert.equal(providerOf("Sahal").id, "waafi");
+  for (const w of ["eDahab", "Premier Wallet", "eBesa"]) assert.notEqual(providerOf(w).id, "waafi");
+  assert.equal(new Set(["eDahab", "Premier Wallet", "eBesa"].map((w) => providerOf(w).id)).size, 3);
+  // generic gateway (own-API providers)
+  assert.equal(gateway.fill('{"a":"{{amount}}","n":"{{desc}}"}', { amount: "5.00", desc: 'x"y' }), '{"a":"5.00","n":"x\\"y"}');
+  assert.equal(gateway.getPath({ r: { s: [{ c: "OK" }] } }, "r.s.0.c"), "OK");
+  const gsec = { env: "production", url: "https://pay.example.com/charge", body: '{"m":"{{merchantId}}","p":"{{phone}}","a":"{{amount}}","r":"{{ref}}"}', headers: '{"Authorization":"Bearer {{apiKey}}"}', merchantId: "M1", apiKey: "K1", okPath: "data.status", okValue: "success", txnPath: "data.id", msgPath: "message" };
+  assert.equal(gateway.validateGateway(gsec), "");
+  assert.match(gateway.validateGateway({ ...gsec, url: "http://x.com" }), /https/);
+  assert.match(gateway.validateGateway({ ...gsec, url: "https://localhost/x" }), /lama oggola/);
+  assert.match(gateway.validateGateway({ ...gsec, okPath: "" }), /okPath/);
+  assert.match(gateway.validateGateway({ ...gsec, headers: "{bad" }), /JSON/);
+  let gseen = null;
+  const gfake = (reply) => async (url, init) => { gseen = { url, init }; return { status: 200, text: async () => JSON.stringify(reply) }; };
+  let gr = await gateway.charge(gsec, { phone: "252611111111", amount: 5, ref: "R1", desc: "t" }, gfake({ data: { status: "SUCCESS", id: "T9" } }));
+  assert.equal(gr.ok, true); assert.equal(gr.txnId, "T9");
+  assert.equal(gseen.url, "https://pay.example.com/charge"); assert.equal(gseen.init.headers.Authorization, "Bearer K1");
+  assert.deepEqual(JSON.parse(gseen.init.body), { m: "M1", p: "252611111111", a: "5.00", r: "R1" });
+  gr = await gateway.charge(gsec, { phone: "252611111111", amount: 5, ref: "R2", desc: "t" }, gfake({ data: { status: "FAILED" }, message: "No funds" }));
+  assert.equal(gr.ok, false); assert.equal(gr.msg, "No funds");
+
+  // Phase 1: registrar role, print permission, migration planners
+  assert.equal(canPrintOthers({ roles: ["admin"] }), true);
+  assert.equal(canPrintOthers({ roles: ["treasurer"] }), true);
+  assert.equal(canPrintOthers({ roles: ["registrar"] }), false);
+  assert.equal(canPrintOthers({ roles: ["registrar"], perms: { can_print_others: true } }), true);
+  assert.equal(canPrintOthers({ roles: ["viewer"], perms: { can_print_others: "yes" } }), false);
+  assert.equal(userHasRole({ roles: ["registrar"] }, "registrar"), true);
+  assert.equal(hasPerm({ roles: ["registrar"] }, "collect"), false); // registrar logs payments but gets no wallet powers
+  assert.deepEqual(planUserFix({ role: "Registrar\n" }), { roles: ["registrar"], role: "registrar" });
+  assert.deepEqual(planUserFix({ role: "viewer", roles: ["viewer"] }), {});
+  assert.deepEqual(planUserFix({ role: "x", roles: [" Admin ", "admin"] }), { roles: ["admin"] });
+  assert.deepEqual(planTxFix({ by: "u1", at: 5 }), { recorded_by_user_id: "u1", recorded_at: 5 });
+  assert.deepEqual(planTxFix({ by: "public", at: 5 }), { recorded_at: 5 });
+  assert.deepEqual(planTxFix({ by: "u1", at: 5, recorded_by_user_id: "u9", recorded_at: 7 }), {});
   console.log("all backend tests passed");
 })().catch((e) => { console.error("FAILED:", e); process.exit(1); });

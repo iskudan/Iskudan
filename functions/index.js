@@ -5,7 +5,8 @@ const { setGlobalOptions } = require("firebase-functions/v2");
 const admin = require("firebase-admin");
 const { purchase } = require("./waafi");
 const { sendSms, validateSms } = require("./sms");
-const { normPhone, normRole, userRoles, userHasRole, hasPerm, mask, amount, planReminders, DUES, WALLETS, MANUAL_WALLETS, PUBLIC_PAYMENT_CATEGORIES } = require("./lib");
+const { normPhone, normRole, userRoles, userHasRole, hasPerm, mask, amount, planReminders, DUES, WALLETS, PROVIDERS, providerOf, PUBLIC_PAYMENT_CATEGORIES } = require("./lib");
+const gateway = require("./gateway");
 
 admin.initializeApp();
 const db = admin.firestore(), FV = admin.firestore.FieldValue;
@@ -23,6 +24,12 @@ async function who(req) {
 }
 const isTreas = (u) => userHasRole(u, "admin", "treasurer");
 const settings = async () => ((await db.doc("settings/main").get()).data() || {});
+// Wallets a payer may be charged automatically: WaafiPay wallets (shared config) plus each own-API provider set to "auto".
+function autoWallets(pay) {
+  const w = (Array.isArray(pay.wallets) ? pay.wallets : WALLETS).filter((x) => WALLETS.includes(x));
+  for (const p of PROVIDERS.slice(1)) if (pay.providers?.[p.id]?.on && pay.providers[p.id].mode === "auto") w.push(...p.wallets);
+  return w;
+}
 const secret = async (n) => (await db.doc(`secrets/${n}`).get()).data() || null;
 
 async function limit(key, max) { // simple hourly rate limit
@@ -62,15 +69,18 @@ async function bumpSummary(amt, ev) {
 // "failed" (the customer may still have approved): it is stored as "unknown" so the admin can check WaafiPay and resolve it.
 async function charge({ amount: amt, phone, method, walletProvider, memberId, ev, cat, donor, by, byName, desc, location, cfg }) {
   const pay = cfg.pay || {};
-  const sec = await secret("waafi");
-  if (!pay.on || !sec) throw new HttpsError("failed-precondition", "Lacag-bixinta weli lama dejin.");
+  const prov = method === "bank" ? PROVIDERS[0] : providerOf(walletProvider), pc = prov && prov.id !== "waafi" ? pay.providers?.[prov.id] : null;
+  if (!pay.on || !prov) throw new HttpsError("failed-precondition", "Lacag-bixinta weli lama dejin.");
+  if (prov.id !== "waafi" && !(pc?.on && pc.mode === "auto")) throw new HttpsError("failed-precondition", `${prov.name} lama furin.`);
+  const sec = await secret(prov.id === "waafi" ? "waafi" : "p_" + prov.id);
+  if (!sec) throw new HttpsError("failed-precondition", `${prov.name}: furayaasha weli lama dejin.`);
   if (method === "bank" && !pay.bank) throw new HttpsError("failed-precondition", "Bank lama furin.");
   const ref = ("P" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)).toUpperCase();
   const pref = db.doc(`payments/${ref}`);
   const rec = { amount: amt, phone: mask(phone), method, walletProvider: walletProvider || "", memberId: memberId || null, ev: ev || "", donor: donor || "", by: by || "public", byName: byName || donor || "Dadweyne", cat, desc: String(desc).slice(0, 80), location: String(location || "").trim().slice(0, 120), date: today() };
   await pref.set({ ...rec, status: "pending", at: FV.serverTimestamp() });
   let r;
-  try { r = await purchase(sec, { phone, amount: amt, ref, desc, method, currency: pay.currency || "USD" }); } catch (e) { r = { ok: false, unknown: true, msg: "Xiriirka WaafiPay waa go'ay ama waqtigii wuu dhamaaday" }; }
+  try { r = prov.id === "waafi" ? await purchase(sec, { phone, amount: amt, ref, desc, method, currency: pay.currency || "USD" }) : await gateway.charge({ ...sec, env: pc.env || "sandbox" }, { phone, amount: amt, ref, desc, currency: pay.currency || "USD" }); } catch (e) { r = { ok: false, unknown: true, msg: `Xiriirka ${prov.name} waa go'ay ama waqtigii wuu dhamaaday` }; }
   await pref.update({ status: r.ok ? "paid" : r.unknown ? "unknown" : "failed", msg: String(r.msg || "").slice(0, 200), txnId: r.txnId || null, done: FV.serverTimestamp() });
   if (r.unknown) throw new HttpsError("deadline-exceeded", "Xaaladda lacagta lama hubo. Haddii taleefankaaga lacag laga jaray, la xiriir maamulaha; waa la hubin doonaa.");
   if (!r.ok) throw new HttpsError("aborted", `Lacagta lama dhammaystirin (${String(r.msg || "").slice(0, 80)})`);
@@ -80,7 +90,7 @@ async function charge({ amount: amt, phone, method, walletProvider, memberId, ev
     throw new HttpsError("internal", "Lacagta waa la helay laakiin si toos ah looma diiwaangelin. Maamuluhu ayaa hubin doona.");
   }
   await bumpSummary(amt, ev);
-  await db.collection("log").add({ a: "Lacag-bixin", d: `${amt} · WaafiPay · ${ref}`, u: byName || donor || "Dadweyne", uid: by || "public", t: FV.serverTimestamp() });
+  await db.collection("log").add({ a: "Lacag-bixin", d: `${amt} · ${prov.name} · ${ref}`, u: byName || donor || "Dadweyne", uid: by || "public", t: FV.serverTimestamp() });
   return { ok: true, ref };
 }
 
@@ -113,7 +123,7 @@ exports.payRequest = onCall({ timeoutSeconds: 90, ...OPTS }, async (req) => {
   if (!amt) throw new HttpsError("invalid-argument", "Lacagta waa khalad.");
   if (!phone) throw new HttpsError("invalid-argument", "Lambarka taleefanka waa khalad.");
   const method = d.method === "bank" ? "bank" : "wallet";
-  const wallets = Array.isArray(pay.wallets) ? pay.wallets : WALLETS;
+  const wallets = autoWallets(pay);
   const walletProvider = String(d.walletProvider || "");
   if (method === "wallet" && !wallets.includes(walletProvider)) throw new HttpsError("failed-precondition", "Dooro wallet uu maamuluhu oggolaaday.");
   const memberId = mode === "pay" ? u.memberId : String(d.memberId || "");
@@ -135,7 +145,7 @@ exports.donate = onCall({ timeoutSeconds: 90, ...OPTS }, async (req) => {
   const amt = amount(d.amount, pay.min || 1, pay.maxPublic || 500), phone = normPhone(d.phone);
   if (!amt) throw new HttpsError("invalid-argument", "Lacagta waa khalad.");
   if (!phone) throw new HttpsError("invalid-argument", "Lambarka taleefanka waa khalad.");
-  const wallets = Array.isArray(pay.wallets) ? pay.wallets : WALLETS;
+  const wallets = autoWallets(pay);
   const walletProvider = String(d.walletProvider || "");
   if (!wallets.includes(walletProvider)) throw new HttpsError("failed-precondition", "Dooro wallet uu maamuluhu oggolaaday.");
   const categories = Array.isArray(pay.categories) ? pay.categories.filter((c) => PUBLIC_PAYMENT_CATEGORIES.includes(c)) : PUBLIC_PAYMENT_CATEGORIES;
@@ -148,12 +158,12 @@ exports.donate = onCall({ timeoutSeconds: 90, ...OPTS }, async (req) => {
   return charge({ amount: amt, phone, method: "wallet", walletProvider, memberId: null, ev, cat, donor, desc: `${cat} · ${cfg.org || ""}`, cfg });
 });
 
-// Manual wallets (Premier Wallet, eBesa): the payer sends money to the admin's account and submits the Transaction ID.
+// Manual mode (any own-API provider set to "Gacan"): the payer sends money to the admin's account and submits the Transaction ID.
 // Nothing is recorded as income until an admin verifies it with the wallet statement and resolves it (resolvePayment > record).
 exports.manualClaim = onCall({ timeoutSeconds: 30, ...OPTS }, async (req) => {
   const d = req.data || {}, cfg = await settings(), pay = cfg.pay || {};
-  const w = String(d.walletProvider || ""), mw = pay.manualWallets?.[w];
-  if (!pay.on || !MANUAL_WALLETS.includes(w) || !mw?.on || !mw.account) throw new HttpsError("failed-precondition", "Wallet-kan lama furin.");
+  const w = String(d.walletProvider || ""), prov = providerOf(w), mw = prov && prov.id !== "waafi" ? pay.providers?.[prov.id] : null;
+  if (!pay.on || !mw?.on || mw.mode !== "manual" || !mw.account) throw new HttpsError("failed-precondition", "Wallet-kan lama furin.");
   const u = req.auth ? await who(req) : null, member = u && hasPerm(u, "pay") && u.memberId ? u : null;
   if (!u && !pay.public) throw new HttpsError("failed-precondition", "Gacan-geysiga dadweynaha lama furin.");
   const amt = amount(d.amount, pay.min || 1, member ? pay.maxMember || 5000 : pay.maxPublic || 500), phone = normPhone(d.phone);
@@ -181,10 +191,10 @@ exports.saveSecrets = onCall(async (req) => {
   const u = await who(req);
   if (!userHasRole(u, "admin")) throw denied();
   const name = req.data?.name;
-  if (!["waafi", "sms"].includes(name)) throw new HttpsError("invalid-argument", "Magac khalad ah.");
+  if (!["waafi", "sms", ...PROVIDERS.slice(1).map((p) => "p_" + p.id)].includes(name)) throw new HttpsError("invalid-argument", "Magac khalad ah.");
   const ref = db.doc(`secrets/${name}`), next = { ...((await ref.get()).data() || {}) };
   for (const [k, v] of Object.entries(req.data.data || {})) if (typeof v === "string" && v.trim()) next[k] = v.trim().slice(0, 2000);
-  for (const k of ["endpoint", "url"]) if (next[k] && !/^https:\/\//.test(next[k])) throw new HttpsError("invalid-argument", "Endpoint waa inuu ahaadaa https.");
+  for (const k of ["endpoint", "url", "sandboxUrl"]) if (next[k] && !/^https:\/\//.test(next[k])) throw new HttpsError("invalid-argument", "Endpoint waa inuu ahaadaa https.");
   await ref.set(next);
   await db.collection("log").add({ a: "Furayaal", d: name, u: u.name, uid: u.uid, t: FV.serverTimestamp() });
   return { ok: true };
@@ -202,14 +212,15 @@ exports.resetPassword = onCall(async (req) => {
 exports.secretsStatus = onCall(async (req) => {
   const u = await who(req);
   if (!userHasRole(u, "admin")) throw denied();
-  const [w, s] = await Promise.all([secret("waafi"), secret("sms")]);
+  const [w, s, ...pv] = await Promise.all([secret("waafi"), secret("sms"), ...PROVIDERS.slice(1).map((p) => secret("p_" + p.id))]);
   const cfg = await settings();
   let smsReady = false;
   if (s) {
     try { validateSms(s, cfg.sms?.sender || ""); smsReady = true; }
     catch { smsReady = false; }
   }
-  return { waafi: w ? { set: !!(w.merchantUid && w.apiUserId && w.apiKey), env: w.env || "sandbox" } : null, sms: s ? { set: smsReady, provider: s.provider } : null };
+  const providers = Object.fromEntries(PROVIDERS.slice(1).map((p, i) => [p.id, pv[i] ? { set: !gateway.validateGateway(pv[i]), env: pv[i].env || "sandbox" } : { set: false }]));
+  return { providers, waafi: w ? { set: !!(w.merchantUid && w.apiUserId && w.apiKey), env: w.env || "sandbox" } : null, sms: s ? { set: smsReady, provider: s.provider } : null };
 });
 
 async function runReminders({ manual = false, by = "auto" }) {

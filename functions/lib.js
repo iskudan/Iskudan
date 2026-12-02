@@ -17,6 +17,8 @@ const userHasRole = (user, ...expected) => userRoles(user).some((role) => expect
 const hasPerm = (user, permission) => userHasRole(user, "admin", "treasurer") ||
   (permission === "collect" && userHasRole(user, "collector")) ||
   (userHasRole(user, "adder", "viewer") && user.perms?.[permission] === true);
+// Phase 1: printing other members' summaries needs admin/treasurer or the explicit can_print_others permission.
+const canPrintOthers = (user) => userHasRole(user, "admin", "treasurer") || user?.perms?.can_print_others === true;
 const mask = (p) => "•••" + String(p).slice(-4);
 
 function amount(v, min, max) {
@@ -30,8 +32,15 @@ const daysBetween = (from, to) => Math.round((Date.parse(to) - Date.parse(from))
 
 const DEFAULT_TEMPLATE = "Salaan {name}, xusuusin: lacagta {org} ({amount}) waxaa kugu waajib ah ilaa {due}. Mahadsanid.";
 const DUES = "Lacagta xubinnimada";
-const WALLETS = ["EVC Plus", "eDahab", "ZAAD", "Sahal"];
-const MANUAL_WALLETS = ["Premier Wallet", "eBesa"];
+// Every payment company has its own configuration. EVC Plus, ZAAD and Sahal share ONE (WaafiPay); the others are separate.
+const PROVIDERS = [
+  { id: "waafi", name: "WaafiPay", wallets: ["EVC Plus", "ZAAD", "Sahal"] },
+  { id: "edahab", name: "eDahab", wallets: ["eDahab"] },
+  { id: "premier", name: "Premier Wallet", wallets: ["Premier Wallet"] },
+  { id: "ebesa", name: "eBesa", wallets: ["eBesa"] },
+];
+const WALLETS = PROVIDERS[0].wallets; // WaafiPay wallets
+const providerOf = (wallet) => PROVIDERS.find((p) => p.wallets.includes(wallet)) || null;
 const PUBLIC_PAYMENT_CATEGORIES = ["Qaaraan", "Lacag iskaashato", "Maalgelin", "Tabaruc", "Deeq", "Sadaqo", "Zakaat", "Lacag dhigasho", "Dakhli kale"];
 
 // Decides who gets a reminder today. `paid` maps memberId -> amount paid this period.
@@ -53,4 +62,4 @@ function planReminders({ cfg, sms, members, tel, paid, sentToday, today, manual 
   return { list, skipped, days };
 }
 
-module.exports = { normPhone, normRole, userRoles, userHasRole, hasPerm, mask, amount, fill, daysBetween, planReminders, DEFAULT_TEMPLATE, DUES, WALLETS, MANUAL_WALLETS, PUBLIC_PAYMENT_CATEGORIES };
+module.exports = { canPrintOthers, normPhone, normRole, userRoles, userHasRole, hasPerm, mask, amount, fill, daysBetween, planReminders, DEFAULT_TEMPLATE, DUES, WALLETS, PROVIDERS, providerOf, PUBLIC_PAYMENT_CATEGORIES };
