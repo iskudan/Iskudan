@@ -1,6 +1,7 @@
 import { auth, A, db, F, call } from "./firebase.js";
-import { payLogos, onWalletInput, payStatus } from "./pay-ui.js";
-import { $, esc, uid, money, sum, bal, memIn, memName, unpaid, late, digits, initials, byDate, txForm, readTx, txRow, ic, roleNames, hasRole, DUES, WALLETS, MANUAL_WALLETS, PUBLIC_PAYMENT_CATEGORIES } from "./common.js?v=20";
+import { applyTheme } from "./theme.js";
+import { payLogos, onWalletInput, payStatus, isManualWallet } from "./pay-ui.js";
+import { $, esc, uid, money, sum, bal, memIn, memName, unpaid, late, digits, initials, byDate, txForm, readTx, txRow, ic, roleNames, hasRole, auditFields, DUES, WALLETS, payOptions, PUBLIC_PAYMENT_CATEGORIES } from "./common.js?v=21";
 import { D, watch, stop, add, set, logit } from "./data.js";
 import { reportView, shareText } from "./reports.js";
 import { screen as S, authForm, submitAuth, signup, saveProfile } from "./auth-ui.js";
@@ -11,8 +12,10 @@ const initialAuthMode = new URLSearchParams(location.search).get("register") ===
 let flashT = 0;
 let U = null, P = null, tab = "home", mode = "in", busy = false, flt = "all", q = "", lim = 30, ev = null, sec = "list", flash = "", authMode = initialAuthMode, unsub = null, started = false, missing = false, noticeOpen = false;
 let rs = { k: "g", a: "", b: "", m: "" };
+let reqFor = null;
 const can = (...r) => hasRole(P, ...r);
-const canIn = () => can("admin", "treasurer", "adder", "collector") || perm("collect"), canOut = () => can("admin", "treasurer");
+const isRegistrar = () => can("registrar") && !can("admin", "treasurer");
+const canIn = () => can("admin", "treasurer", "adder", "collector", "registrar") || perm("collect"), canOut = () => can("admin", "treasurer");
 const canRecordExpense = () => can("admin", "treasurer", "expense_recorder");
 const canManageMembers = () => can("admin", "treasurer", "secretary", "membership_coordinator"), canContact = () => can("admin", "treasurer", "secretary", "membership_coordinator", "collector");
 const canSendNotices = () => can("communications_officer");
@@ -66,13 +69,14 @@ function gate() {
   if (!P && missing && !signup.busy) return recover();
   if (!P) return screen(`<p class="mute">Akoonkaaga waa la diyaarinayaa…</p><button class="btn ghost" data-act="out">Ka bax</button>`);
   if (can("pending")) return screen(`<h1>Waa la sugayaa</h1><p>Maamulaha sare ayaa akoonkaaga ogolaanaya. Marka la ogolaado, halkan ayaad ka arki doontaa xisaabta.</p><button class="btn ghost" data-act="out">Ka bax</button>`);
-  if (!started) { started = true; watch(["members", "tx", "memberNotices", "publicNotices", ...(canContact() ? ["contacts"] : []), ...(canOut() ? ["smslog"] : [])], () => render(), () => { flash = "Xogta lama heli karo. Hubi ogolaanshahaaga."; render(true); }); }
+  if (!started) { started = true; watch(["members", "tx", "memberNotices", "publicNotices", ...(canContact() ? ["contacts"] : []), ...(canOut() ? ["smslog"] : []), ...(isRegistrar() ? [{ col: "editRequests", where: ["requested_by_user_id", "==", U.uid] }] : [])], () => render(), () => { flash = "Xogta lama heli karo. Hubi ogolaanshahaaga."; render(true); }); }
   render(true);
 }
 
-const getTabs = () => [["home", "Guud", "home"], ...(canIn() || canRecordExpense() ? [["add", "Ku dar", "plus"]] : []), ...(canSendNotices() ? [["notice", "Ogeysiis", "bell"]] : []), ["feed", "Dhaqaaq", "act"], ["ev", "Qaaraan", "heart"], ["mem", "Xubnaha", "users"], ["rep", "Warbixin", "doc"]];
+const getTabs = () => [["home", "Guud", "home"], ...(canIn() || canRecordExpense() ? [["add", "Ku dar", "coins"]] : []), ...(canSendNotices() ? [["notice", "Ogeysiis", "bell"]] : []), ["feed", "Dhaqaaq", "act"], ["ev", "Qaaraan", "heart"], ["mem", "Xubnaha", "users"], ["rep", "Warbixin", "doc"]];
 
 function render(force) {
+  applyTheme(D?.cfg?.theme);
   if (!P || can("pending")) return;
   if (!force && document.activeElement?.closest("form,#q")) return;
   const tabs = getTabs();
@@ -97,11 +101,23 @@ function mine() {
 function home() {
   const i = sum("in", D.tx), e = sum("out", D.tx), r = [...D.tx].sort(byDate).slice(0, 6);
   const verifiedRoles = roleNames(P).map((r) => `<span class="chip ok">✓ ${esc(r)} · La xaqiijiyay</span>`).join("");
-  return `<section class="hero"><small>Hadhaagga hadda</small><strong>${money(D, i - e)}</strong><div class="two"><div><small>Soo gashay</small><b>${money(D, i)}</b></div><div><small>Baxay</small><b>${money(D, e)}</b></div></div></section><div class="acts"><span class="hint">Doorarka maamulka kuu xaqiijiyay:</span>${verifiedRoles}</div>${canIn() ? '<button class="btn" data-go="receive" style="margin-top:12px">＋ Qabo lacagta</button>' : ""}${canPay() ? '<button class="btn ghost" data-go="pay" style="margin-top:12px">💳 Bixi lacagtaada (EVC Plus, eDahab…)</button>' : ""}${canOut() && late(D) ? `<button class="alert" data-go="due">⚠ ${unpaid(D).length} xubnood ma bixin lacagtii waqtigeedu dhammaaday</button>` : ""}<div style="height:12px"></div>${mine()}<h2>Dhawaan</h2><div class="card list">${r.map((x) => txRow(D, x)).join("") || '<p class="empty">Weli wax lama diiwaangelin.</p>'}</div>${accountBox()}`;
+  return `<section class="hero"><small>Hadhaagga hadda</small><strong>${money(D, i - e)}</strong><div class="two"><div><small>Soo gashay</small><b>${money(D, i)}</b></div><div><small>Baxay</small><b>${money(D, e)}</b></div></div><div class="ratio" role="img" aria-label="${i > 0 ? Math.min(100, Math.round((e / i) * 100)) : 0}% dakhliga ayaa la isticmaalay"><i style="width:${i > 0 ? Math.min(100, Math.round((e / i) * 100)) : 0}%"></i></div><small class="rlab">${i > 0 ? Math.min(100, Math.round((e / i) * 100)) : 0}% dakhliga ayaa la isticmaalay</small></section><div class="acts"><span class="hint">Doorarka maamulka kuu xaqiijiyay:</span>${verifiedRoles}</div><div class="qa">${canIn() ? `<button class="qa-i g" data-go="receive">${ic("coins")}<span>Qabo lacagta</span></button>` : ""}${canPay() ? `<button class="qa-i y" data-go="pay">${ic("wallet")}<span>Bixi lacagtaada</span></button>` : ""}<button class="qa-i r" data-tab="ev">${ic("heart")}<span>Qaaraan</span></button><button class="qa-i b" data-tab="rep">${ic("doc")}<span>Warbixin</span></button></div>${canOut() && late(D) ? `<button class="alert" data-go="due">⚠ ${unpaid(D).length} xubnood ma bixin lacagtii waqtigeedu dhammaaday</button>` : ""}<div style="height:12px"></div>${mine()}<h2>Dhawaan</h2><div class="card list">${r.map((x) => txRow(D, x)).join("") || '<p class="empty">Weli wax lama diiwaangelin.</p>'}</div>${accountBox()}`;
 }
 
 function accountBox() {
   return `<details class="card" style="margin-top:16px"><summary>Akoonkayga</summary><p><b>${esc(P.name || "")}</b><br><small>${P.phone ? "+" + esc(P.phone) : esc(P.email || "")}</small></p><form id="pwf" class="form"><label>Erayga sirta hadda<input name="cur" type="password" autocomplete="current-password" required></label><label>Eray sir ah oo cusub (ugu yaraan 8 xaraf)<input name="nw" type="password" minlength="8" autocomplete="new-password" required></label><button class="btn ghost">Beddel erayga sirta</button></form></details>`;
+}
+
+const REQ_ST = { pending: "Sugaya", approved: "La ogolaaday", rejected: "La diiday" };
+// A registrar can never change an entry: they ask the admin, who applies or rejects the request.
+const reqButton = (x) => isRegistrar() && x.type === "in" && (x.recorded_by_user_id || x.by) === U.uid ? `<div class="acts"><button class="chip" data-req="${esc(x.id)}">Codso sixitaan</button></div>` : "";
+function reqPanel() {
+  if (!isRegistrar()) return { form: "", list: "" };
+  const tx = reqFor && D.tx.find((t) => t.id === reqFor);
+  const form = tx ? `<form id="erf" class="card form"><h3>Codso sixitaan ama tirtirid</h3><p class="hint">${esc(memName(D, tx.party))} · ${money(D, tx.amt)} · ${esc(tx.date)}. Adigu ma sixi kartid ama ma tirtiri kartid; maamuluhu ayaa go'aan gaaraya.</p><label>Waxaad rabtaa<select name="action"><option value="edit">Sixid</option><option value="delete">Tirtirid</option></select></label><label>Qadarka cusub<input name="amt" type="number" step="0.01" min="0.01" value="${esc(tx.amt)}"></label><label>Taariikhda cusub<input name="date" type="date" value="${esc(tx.date)}"></label><label>Faahfaahin<input name="note" maxlength="80" value="${esc(tx.note || "")}"></label><label>Sababta<textarea name="reason" rows="2" minlength="3" maxlength="500" required></textarea></label><button class="btn">Dir codsiga</button><button type="button" class="btn ghost" data-act="reqcancel">Jooji</button></form>` : "";
+  const mine = [...D.editRequests].sort((a, b) => (b.requested_at?.toMillis?.() || 0) - (a.requested_at?.toMillis?.() || 0)).slice(0, 10);
+  const list = mine.length ? `<h3>Codsiyadayda</h3><div class="card list">${mine.map((r) => `<div class="it"><div class="tx"><b>${r.action === "delete" ? "Tirtirid" : "Sixid"}</b><small>${esc(r.reason)}</small></div><span class="chip ${r.status === "approved" ? "ok" : r.status === "rejected" ? "bad" : ""}">${esc(REQ_ST[r.status] || r.status)}</span></div>`).join("")}</div>` : "";
+  return { form, list };
 }
 
 function addView() {
@@ -112,14 +128,15 @@ function addView() {
   const opts = [...(canIn() ? [["in", "Qabo lacag"]] : []), ...(canOut() || canRecordExpense() ? [["out", "Kharash"]] : []), ...(canCollect() ? [["wallet", "Qabo Wallet"]] : [])];
   const seg = opts.length > 1 ? `<div class="seg" style="grid-template-columns:repeat(${opts.length},1fr)">${opts.map(([k, l]) => `<button data-mode="${k}" aria-pressed="${mode === k}">${l}</button>`).join("")}</div>` : "";
   const body = mode === "wallet" ? payForm("collect") : mode === "in" && !D.members.length ? '<div class="card"><p>Weli xubin lama darin. Weydii lacag-qabaha.</p></div>' : txForm(D, mode, {}, { allowPublic: mode === "in" && perm("collect") });
-  return `${seg}${body}<h2>Dhawaan</h2><div class="card list">${list.map((x) => txRow(D, x)).join("") || '<p class="empty">Wax ma jiraan.</p>'}</div>`;
+  const rq = reqPanel();
+  return `${rq.form}${seg}${body}<h2>Dhawaan</h2><div class="card list">${list.map((x) => txRow(D, x, reqButton(x))).join("") || '<p class="empty">Wax ma jiraan.</p>'}</div>${rq.list}`;
 }
 
 function payForm(kind) {
   const evs = [...new Set(D.tx.map((x) => x.ev).filter(Boolean))], me = D.members.find((x) => x.id === P.memberId);
   const due = me && D.cfg.dueAmt > 0 ? Math.max(0, D.cfg.dueAmt - memIn(D, me.id)) : "";
-  const manualOn = kind === "pay" ? MANUAL_WALLETS.filter((w) => D.cfg.pay?.manualWallets?.[w]?.on) : [], manualMap = Object.fromEntries(manualOn.map((w) => [w, String(D.cfg.pay.manualWallets[w].account || "")]));
-  const walletList = [...(Array.isArray(D.cfg.pay?.wallets) ? D.cfg.pay.wallets : WALLETS), ...manualOn];
+  const payOpts = payOptions(D.cfg.pay).filter((o) => kind === "pay" || !o.manual), manualOn = payOpts.filter((o) => o.manual).map((o) => o.wallet), manualMap = Object.fromEntries(payOpts.filter((o) => o.manual).map((o) => [o.wallet, o.account]));
+  const walletList = payOpts.map((o) => o.wallet);
   const configuredCategories = Array.isArray(D.cfg.pay?.categories) ? D.cfg.pay.categories.filter((c) => PUBLIC_PAYMENT_CATEGORIES.includes(c)) : [];
   const allowedCategories = configuredCategories.length ? configuredCategories : PUBLIC_PAYMENT_CATEGORIES;
   const walletField = walletList.length ? `${payLogos(walletList, D.cfg.pay?.logos, manualOn)}<label>Wallet-ka aad adeegsanayso<select name="walletProvider" required><option value="" selected disabled>Dooro wallet-kaaga</option>${walletList.map((w) => `<option value="${esc(w)}">${esc(w)}</option>`).join("")}</select></label>` : "";
@@ -194,7 +211,7 @@ const deny = () => { flash = "Waa la diiday: ogolaansho uma haysatid."; render(t
 async function share() { try { if (navigator.share) await navigator.share({ title: D.cfg.org, text: shareText(D) }); else window.open("https://wa.me/?text=" + encodeURIComponent(shareText(D)), "_blank", "noopener"); } catch { /* user cancelled */ } }
 
 root.addEventListener("click", (e) => {
-  const b = e.target.closest("[data-tab],[data-act],[data-mode],[data-flt],[data-more],[data-ev],[data-back],[data-sec],[data-go]");
+  const b = e.target.closest("[data-tab],[data-act],[data-mode],[data-flt],[data-more],[data-ev],[data-back],[data-sec],[data-go],[data-req]");
   if (!b) return;
   const s = b.dataset;
   if (s.tab) { tab = s.tab; ev = null; render(true); scrollTo(0, 0); }
@@ -206,6 +223,8 @@ root.addEventListener("click", (e) => {
     render(true); scrollTo(0, 0);
   }
   else if (s.sec) { sec = s.sec; render(true); }
+  else if (s.req) { reqFor = s.req; render(true); scrollTo(0, 0); }
+  else if (s.act === "reqcancel") { reqFor = null; render(true); }
   else if (s.mode) { mode = s.mode; render(true); }
   else if (s.flt) { flt = s.flt; lim = 30; render(true); }
   else if ("more" in s) { lim += 30; $("#fl").innerHTML = feedRows(); }
@@ -248,9 +267,22 @@ root.addEventListener("submit", (e) => {
   else if (f.id === "tf") {
     const t = f.dataset.t, x = readTx(f, t);
     if ((t === "in" && !canIn()) || (t === "out" && !canOut() && !canRecordExpense())) return deny();
-    add("tx", { ...x, by: U.uid, byName: P.name, at: F.serverTimestamp() }).catch(deny);
+    add("tx", { ...x, by: U.uid, byName: P.name, at: F.serverTimestamp(), ...auditFields(U.uid, F.serverTimestamp()) }).catch(deny);
     logit(P, U.uid, "Ku dar", `${t === "in" ? "soo gasha" : "kharash"} ${x.amt}`);
     flash = "Waa la kaydiyay ✓"; render(true); scrollTo(0, 0);
+  } else if (f.id === "erf") {
+    const tx = D.tx.find((t) => t.id === reqFor);
+    if (!isRegistrar() || !tx) return deny();
+    const action = d.action === "delete" ? "delete" : "edit", proposed = {};
+    if (action === "edit") {
+      const a = parseFloat(d.amt);
+      if (Number.isFinite(a) && a > 0 && a !== tx.amt) proposed.amt = a;
+      if (d.date && d.date !== tx.date) proposed.date = d.date;
+      if ((d.note || "").trim() !== (tx.note || "")) proposed.note = (d.note || "").trim().slice(0, 80);
+      if (!Object.keys(proposed).length) { flash = "Wax isbeddel ah ma aadan gelin."; render(true); return; }
+    }
+    add("editRequests", { txId: reqFor, action, reason: String(d.reason || "").trim().slice(0, 500), proposed, status: "pending", requested_by_user_id: U.uid, requested_by_name: P.name || "", requested_at: F.serverTimestamp() })
+      .then(() => { flash = "Codsiga waa la diray ✓ Maamuluhu ayaa eegi doona."; reqFor = null; render(true); }).catch(deny);
   } else if (f.dataset.notice) {
     if (!canSendNotices() || !["memberNotices", "publicNotices"].includes(f.dataset.notice)) return deny();
     const title = d.title.trim(), body = d.body.trim();
@@ -272,7 +304,7 @@ root.addEventListener("submit", (e) => {
       .then(() => { flash = "Erayga sirta waa la beddelay ✓"; }).catch(() => { flash = "Erayga sirta hadda jira waa khalad."; }).finally(() => render(true));
   } else if (f.id === "wf") {
     busy = true; render(true);
-    call(MANUAL_WALLETS.includes(d.walletProvider) && f.dataset.m === "pay" ? "manualClaim" : "payRequest", { txnId: d.txnId, mode: f.dataset.m, amount: parseFloat(d.amount), phone: d.phone, memberId: d.memberId, category: d.category, ev: d.ev, method: d.method, walletProvider: d.walletProvider, location: d.location })
+    call(isManualWallet(f, d.walletProvider) && f.dataset.m === "pay" ? "manualClaim" : "payRequest", { txnId: d.txnId, mode: f.dataset.m, amount: parseFloat(d.amount), phone: d.phone, memberId: d.memberId, category: d.category, ev: d.ev, method: d.method, walletProvider: d.walletProvider, location: d.location })
       .then((r) => { flash = r?.pending ? "Codsigaaga waa la helay; maamuluhu wuxuu xaqiijin doonaa lacagta ✓" : "Lacagta waa la helay ✓"; }).catch((x) => { flash = x.message || "Lacagta lama dhammaystirin."; })
       .finally(() => { busy = false; render(true); scrollTo(0, 0); });
   } else if (f.id === "rf") { rs = { k: d.k, a: d.a, b: d.b, m: d.m || rs.m }; render(true); }

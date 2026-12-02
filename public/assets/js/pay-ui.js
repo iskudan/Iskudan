@@ -54,6 +54,7 @@ export function autoWallet(form) {
   if (h) h.textContent = ok && sel.value === w ? `Waxaan ku aqoonsanay ${w}. Beddel haddii aan sax ahayn.` : "";
 }
 // Manual wallets (Premier Wallet, eBesa): show where to send the money and ask for the Transaction ID.
+export const isManualWallet = (form, w) => { try { return typeof JSON.parse(form?.dataset?.manual || "{}")[w] === "string"; } catch { return false; } };
 export function applyManual(form) {
   const sel = form?.querySelector("[name=walletProvider]"), box = form?.querySelector("[data-manual-box]"), tx = form?.querySelector("[data-manual-only]");
   if (!sel || !box || !tx) return;

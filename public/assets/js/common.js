@@ -17,9 +17,28 @@ export const initials = (n) => String(n || "?").trim().split(/\s+/).slice(0, 2).
 export const byDate = (a, b) => b.date.localeCompare(a.date);
 
 export const DUES = "Lacagta xubinnimada";
-export const WALLETS = ["EVC Plus", "eDahab", "ZAAD", "Sahal"];
-// Paid by the payer sending money to the admin's account, then the admin verifies the Transaction ID (no automatic gateway).
-export const MANUAL_WALLETS = ["Premier Wallet", "eBesa"];
+// Every payment company has its own configuration. EVC Plus, ZAAD and Sahal share ONE (WaafiPay); each other company is separate.
+export const PROVIDERS = [
+  { id: "waafi", name: "WaafiPay", wallets: ["EVC Plus", "ZAAD", "Sahal"] },
+  { id: "edahab", name: "eDahab", wallets: ["eDahab"] },
+  { id: "premier", name: "Premier Wallet", wallets: ["Premier Wallet"] },
+  { id: "ebesa", name: "eBesa", wallets: ["eBesa"] },
+];
+export const WALLETS = PROVIDERS[0].wallets; // WaafiPay wallets
+export const OTHER_PROVIDERS = PROVIDERS.slice(1);
+export const ALL_WALLETS = PROVIDERS.flatMap((p) => p.wallets);
+// What a payer can pick, and how each option is paid: automatically (PIN prompt) or manually (send money + Transaction ID).
+export function payOptions(pay) {
+  const out = [];
+  (Array.isArray(pay?.wallets) ? pay.wallets : WALLETS).filter((w) => WALLETS.includes(w)).forEach((w) => out.push({ wallet: w, manual: false, account: "" }));
+  for (const p of OTHER_PROVIDERS) {
+    const c = pay?.providers?.[p.id];
+    if (!c?.on) continue;
+    if (c.mode === "manual") { if (c.account) out.push({ wallet: p.wallets[0], manual: true, account: String(c.account) }); }
+    else out.push({ wallet: p.wallets[0], manual: false, account: "" });
+  }
+  return out;
+}
 export const PUBLIC_PAYMENT_CATEGORIES = ["Qaaraan", "Lacag iskaashato", "Maalgelin", "Tabaruc", "Deeq", "Sadaqo", "Zakaat", "Lacag dhigasho", "Dakhli kale"];
 export const IG = {
   Xubinnimo: [DUES, "Gunno bille ah"],
@@ -38,6 +57,7 @@ export const ROLES = {
   secretary: "Xoghaye",
   membership_coordinator: "Isku-duwaha xubnaha",
   collector: "Qabaha lacagta",
+  registrar: "Diiwaangeliye lacag",
   adder: "Ku-darra lacagta",
   expense_recorder: "Diiwaangeliye kharash",
   communications_officer: "Xiriiriye ogeysiis",
@@ -51,7 +71,12 @@ export const roleKeys = (profile) => {
 };
 export const hasRole = (profile, ...expected) => roleKeys(profile).some((r) => expected.includes(r));
 export const roleNames = (profile) => roleKeys(profile).map((r) => ROLES[r] || r);
-export const defaultCfg = { org: "Iskudan", cur: "$", dueAmt: 0, dueDate: "", pStart: "", authMode: "phone" };
+// Printing another member's summary needs admin/treasurer or the explicit can_print_others permission (also enforced server-side).
+export const canPrintOthers = (profile) => hasRole(profile, "admin", "treasurer") || profile?.perms?.can_print_others === true;
+// Tamper-evident audit stamp for payments: who logged it and when (the server's clock, checked by firestore.rules for registrars).
+export const auditFields = (uid, serverTs) => ({ recorded_by_user_id: uid, recorded_at: serverTs });
+export const THEMES = [{ id: "teal", name: "Cagaar-buluug", sub: "Caadi", sw: ["#0b3d3a", "#17766b", "#e0b04a"] }, { id: "ocean", name: "Badweyn", sub: "Buluug qoto dheer", sw: ["#0a2a4d", "#1b6aa5", "#f0b429"] }, { id: "forest", name: "Duur", sub: "Cagaar dhalaalaya", sw: ["#0d3220", "#238455", "#d9a441"] }, { id: "royal", name: "Boqor", sub: "Guduud iyo dahab", sw: ["#231552", "#5b43b5", "#f0c968"] }, { id: "graphite", name: "Dhagax", sub: "Madow casri ah", sw: ["#14181d", "#3b4756", "#e0b04a"] }, { id: "rose", name: "Ubax", sub: "Casaan qurux badan", sw: ["#4d1424", "#a23551", "#f0c968"] }];
+export const defaultCfg = { org: "Iskudan", cur: "$", dueAmt: 0, dueDate: "", pStart: "", authMode: "phone", theme: "teal" };
 
 const P = {
   home: "M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10", plus: "M12 5v14M5 12h14",
@@ -63,7 +88,9 @@ const P = {
   wallet: "M3 7h16a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2zM3 7l2-3h12M16 14h3",
   safe: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z",
 };
-export const ic = (n) => `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${P[n]}"/></svg>`;
+// Stack of coins seen from the side (like a real pile), with a small + for "add". Solid shapes, so it has its own markup.
+const COINS = `<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><rect x="2.5" y="16.8" width="15" height="4.2" rx="2.1" opacity=".5"/><rect x="5" y="12.2" width="15" height="4.2" rx="2.1" opacity=".68"/><rect x="2.5" y="7.6" width="15" height="4.2" rx="2.1" opacity=".84"/><rect x="4.5" y="3" width="12.5" height="4.2" rx="2.1"/><path d="M20.3 2.4v5M17.8 4.9h5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>`;
+export const ic = (n) => n === "coins" ? COINS : `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${P[n]}"/></svg>`;
 
 export const money = (D, n) => D.cfg.cur + " " + Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 export const sum = (t, a) => a.filter((x) => x.type === t).reduce((s, x) => s + x.amt, 0);
