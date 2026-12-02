@@ -18,18 +18,25 @@ service cloud.firestore {
     function isMembershipCoordinator() { return signedIn() && hasRole('membership_coordinator'); }
     function isExpenseRecorder() { return signedIn() && hasRole('expense_recorder'); }
     function isCommunicationsOfficer() { return signedIn() && hasRole('communications_officer'); }
+    // Phase 1: registrar logs payments (income) but can never edit/delete; corrections go through /editRequests.
+    function isRegistrar() { return signedIn() && hasRole('registrar'); }
     function isContactReader() { return isTreasurer() || isSecretary() || isCollector() || isMembershipCoordinator(); }
     function isAdder() {
       let profile = userProfile();
       let perms = profile.get('perms', {});
-      return signedIn() && (hasRole('admin') || hasRole('treasurer') || hasRole('adder') || hasRole('collector')
+      return signedIn() && (hasRole('admin') || hasRole('treasurer') || hasRole('adder') || hasRole('collector') || hasRole('registrar')
         || ((hasRole('viewer') || hasRole('adder')) && perms is map && perms.get('collect', false) == true));
     }
-    function isMember()    { return signedIn() && (hasRole('admin') || hasRole('treasurer') || hasRole('secretary') || hasRole('membership_coordinator') || hasRole('collector') || hasRole('auditor') || hasRole('adder') || hasRole('expense_recorder') || hasRole('communications_officer') || hasRole('viewer')); }
+    function isMember()    { return signedIn() && (hasRole('admin') || hasRole('treasurer') || hasRole('secretary') || hasRole('membership_coordinator') || hasRole('collector') || hasRole('auditor') || hasRole('adder') || hasRole('expense_recorder') || hasRole('communications_officer') || hasRole('registrar') || hasRole('viewer')); }
     function validPublicPayer() {
       let d = request.resource.data;
       return d.party != 'public' || (d.donor is string && d.donor.size() > 0)
         || (d.by == 'public' && d.via == 'waafipay');
+    }
+    // A registrar entry must carry a tamper-proof audit trail: own uid and the server's own clock.
+    function registrarAudit() {
+      let d = request.resource.data;
+      return d.recorded_by_user_id == request.auth.uid && d.recorded_at == request.time && d.type == 'in';
     }
     function validTx() {
       let d = request.resource.data;
@@ -66,7 +73,8 @@ service cloud.firestore {
       allow read: if isMember();
       // Admin may also re-create entries (backup restore); everyone else only creates their own.
       allow create: if validTx() && (isAdmin() || (validPublicPayer() && request.resource.data.by == request.auth.uid
-        && (request.resource.data.type == 'in' ? isAdder() : (isTreasurer() || isExpenseRecorder()))));
+        && (request.resource.data.type == 'in' ? isAdder() : (isTreasurer() || isExpenseRecorder()))
+        && (!isRegistrar() || isAdmin() || isTreasurer() || registrarAudit())));
       allow update: if isAdmin() && validTx();
       allow delete: if isAdmin();
     }
@@ -102,10 +110,25 @@ service cloud.firestore {
       allow create: if (isAdmin() || isCommunicationsOfficer()) && validNotice();
       allow update, delete: if isAdmin();
     }
+    // Phase 1: a registrar cannot change an entry; they file a request and the admin applies or rejects it.
+    match /editRequests/{id} {
+      allow read: if isAdmin() || isAuditor() || (isRegistrar() && resource.data.requested_by_user_id == request.auth.uid);
+      allow create: if isRegistrar()
+        && request.resource.data.keys().hasOnly(['txId', 'action', 'reason', 'proposed', 'status', 'requested_by_user_id', 'requested_by_name', 'requested_at'])
+        && request.resource.data.txId is string && request.resource.data.txId.size() > 0
+        && request.resource.data.action in ['edit', 'delete']
+        && request.resource.data.reason is string && request.resource.data.reason.size() >= 3 && request.resource.data.reason.size() <= 500
+        && (!request.resource.data.keys().hasAny(['proposed']) || request.resource.data.proposed is map)
+        && request.resource.data.status == 'pending'
+        && request.resource.data.requested_by_user_id == request.auth.uid
+        && request.resource.data.requested_at == request.time;
+      allow update: if isAdmin() && request.resource.data.status in ['approved', 'rejected'];
+      allow delete: if false;
+    }
     // Audit log: append-only, readable by admin.
     match /log/{id} {
       allow read: if isAdmin() || isAuditor();
-      allow create: if (isAdder() || isSecretary() || isMembershipCoordinator() || isExpenseRecorder() || isCommunicationsOfficer())
+      allow create: if (isAdder() || isRegistrar() || isSecretary() || isMembershipCoordinator() || isExpenseRecorder() || isCommunicationsOfficer())
         && request.resource.data.uid == request.auth.uid;
       allow update, delete: if false;
     }

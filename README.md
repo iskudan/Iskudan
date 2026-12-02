@@ -129,3 +129,19 @@ Run all tests: `cd functions && npm install && npm test` (backend + front-end lo
 - Bottom tab labels overlapped on phones and the 7th admin tab was cut off; all tabs now fit.
 
 **Browser tests (no Firebase needed):** `tests/e2e` runs the three real pages in headless Chromium against an in-memory fake of the Firebase SDK (30 checks: sign-up/login, roles, adding income, reports, publishing, payments, backup/restore...). Run: `npm i -D playwright && npx playwright install chromium && node tests/e2e/run.cjs . LOCAL`. It does not evaluate `firestore.rules`; test those with the Firebase emulator.
+
+## Design themes
+
+The admin picks the look of the whole app (members, public page and admin) in **Admin > Dejin > Dising-ka app-ka**. The choice is stored as `theme` in `settings/main` and published to the public summary (`pub/summary.theme`), so everyone sees it. Themes: `teal` (default), `ocean`, `forest`, `royal`, `graphite`, `rose`. Each has a light and a dark variant (CSS variables in `public/assets/css/app.css`, `:root[data-theme="..."]`). To add a theme, add it to `THEMES` in `assets/js/common.js`, its colour in `assets/js/theme.js`, and its variables in `app.css`.
+
+## Payment companies: one configuration each
+
+Each payment company has its own configuration in **Admin > Lacag**:
+
+- **WaafiPay** (one shared configuration): EVC Plus, ZAAD, Sahal (and Salaam Bank). Credentials are saved under `secrets/waafi`.
+- **eDahab**, **Premier Wallet**, **eBesa** (section *1b*): a separate card for each. For every one the admin chooses:
+  - **Toos (API)**: the provider's own HTTPS API. The admin pastes what the provider's API documentation says: sandbox/production URL, optional headers (JSON), a JSON body template using `{{amount}} {{phone}} {{ref}} {{desc}} {{currency}} {{merchantId}} {{apiKey}} {{apiSecret}} {{timestamp}}`, and which response field means "paid" (`okPath` equals `okValue`). Credentials are stored server-side under `secrets/p_<id>` (never returned to the browser). Implemented in `functions/gateway.js` and tested with a mock; it has **not** been tested against the real eDahab, Premier Wallet or eBesa APIs, so use the provider's sandbox first. Only synchronous request/response APIs are supported (no webhook yet).
+  - **Gacan (manual)**: the payer sends money to the admin's account and enters the Transaction ID (`manualClaim`); the admin verifies it and records it.
+- Provider settings (`on`, `mode`, `env`, `account`) are stored in `settings/main.pay.providers.<id>`; wallets for WaafiPay in `pay.wallets`.
+- Deploy the new/changed functions with the list in the section above (includes `manualClaim`).
+
